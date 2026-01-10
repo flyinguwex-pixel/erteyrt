@@ -9,6 +9,8 @@ from typing import Optional, Dict, List
 from datetime import datetime
 from playwright.sync_api import Page
 
+from core.boosty_navigator import BoostyNavigator
+
 
 class BoostyPublisher:
     """Публикатор постов в Boosty с поддержкой планирования"""
@@ -31,6 +33,7 @@ class BoostyPublisher:
         self.delay_min = delay_min
         self.delay_max = delay_max
         self.base_url = "https://boosty.to"
+        self.navigator = BoostyNavigator(page, logger)
     
     def publish_post_with_schedule(
         self,
@@ -102,10 +105,20 @@ class BoostyPublisher:
     ) -> Optional[str]:
         """Одна попытка публикации поста"""
         
-        # Переход на страницу создания поста
-        create_url = f"{self.base_url}/post/create"
+        # Получение правильного URL для создания поста
+        create_url = self.navigator.get_create_post_url()
+        if not create_url:
+            self.logger.error("Не удалось получить URL для создания поста")
+            return None
+        
+        self.logger.info(f"Переход на страницу создания поста: {create_url}")
         self.page.goto(create_url, wait_until="domcontentloaded", timeout=30000)
         self.page.wait_for_load_state("networkidle", timeout=30000)
+        
+        # Проверка на ошибки после перехода
+        if self.navigator._check_for_errors():
+            self.logger.error("Обнаружена ошибка на странице создания поста")
+            return None
         
         # Заполнение заголовка
         if not self._fill_title(title):
@@ -200,7 +213,8 @@ class BoostyPublisher:
     
     def _add_paid_content(self, paid_content: str, tier: Optional[str], price: Optional[float], preserve_formatting: bool) -> bool:
         """
-        Добавление платной части контента (только для подписчиков)
+        Добавление платной части контента (Тизер / Платный блок)
+        На Boosty обычно: сначала тизер (бесплатно), потом блок "Платный контент"
         
         Args:
             paid_content: Платная часть текста
@@ -208,42 +222,63 @@ class BoostyPublisher:
             price: Цена отдельной покупки
             preserve_formatting: Сохранять форматирование
         """
-        # Поиск кнопки/блока для добавления платного контента
-        # Boosty обычно имеет блок "Только для подписчиков" или "Премиум контент"
+        self.logger.info("Добавление платного контента...")
         
-        paid_selectors = [
+        # Шаг 1: Поиск кнопки добавления блока "Платный контент"
+        # Обычно это кнопка "+ Добавить блок" или "Добавить платный контент"
+        add_block_selectors = [
             'button:has-text("Добавить платный контент")',
             'button:has-text("Только для подписчиков")',
+            'button:has-text("Премиум контент")',
+            'button:has-text("Платный блок")',
             'button[data-testid*="paid"]',
             'button[data-testid*="premium"]',
+            'button[data-testid*="add-paid"]',
+            'button[aria-label*="платный" i]',
+            'button[aria-label*="подписчик" i]',
             'xpath=//button[contains(., "платный")]',
             'xpath=//button[contains(., "подписчик")]',
+            'xpath=//button[contains(., "премиум")]',
+            # Общая кнопка добавления блока
+            'button:has-text("Добавить блок")',
+            'button[aria-label*="добавить блок" i]',
+            '[class*="add-block"]',
         ]
         
-        paid_button = None
-        for selector in paid_selectors:
+        block_added = False
+        for selector in add_block_selectors:
             try:
-                paid_button = self.page.wait_for_selector(selector, timeout=3000, state="visible")
-                if paid_button:
-                    paid_button.click()
-                    self.page.wait_for_timeout(500)
-                    self.logger.info("Найдена кнопка добавления платного контента")
+                add_button = self.page.wait_for_selector(selector, timeout=3000, state="visible")
+                if add_button and add_button.is_visible():
+                    add_button.click()
+                    self.page.wait_for_timeout(1000)  # Ждем появления блока
+                    block_added = True
+                    self.logger.info("Кнопка добавления платного блока найдена и нажата")
                     break
             except:
                 continue
         
-        if not paid_button:
-            # Если не нашли кнопку, пробуем найти поле напрямую
-            self.logger.warning("Кнопка платного контента не найдена, пробуем найти поле напрямую")
+        if not block_added:
+            # Альтернатива: поиск уже существующего поля платного контента
+            self.logger.debug("Кнопка не найдена, ищем существующее поле платного контента")
         
-        # Заполнение платного контента
+        # Шаг 2: Заполнение платного контента
         paid_content_selectors = [
+            # Специфичные селекторы для платного контента
+            '[data-type="paid-content"]',
+            '[data-block="paid"]',
+            '[class*="paid-content"]',
+            '[class*="premium-content"]',
             'textarea[name*="paid"]',
             'textarea[name*="premium"]',
             '[contenteditable="true"][data-placeholder*="платный" i]',
             '[contenteditable="true"][data-placeholder*="подписчик" i]',
+            '[contenteditable="true"][data-placeholder*="премиум" i]',
+            # Общие селекторы (после добавления блока)
+            'textarea[placeholder*="контент" i]:not([placeholder*="заголовок" i])',
         ]
         
+        content_filled = False
         for selector in paid_content_selectors:
             try:
                 field = self.page.wait_for_selector(selector, timeout=3000, state="visible")
@@ -251,27 +286,35 @@ class BoostyPublisher:
                     if preserve_formatting:
                         field.click()
                         self.page.wait_for_timeout(200)
-                        formatted = paid_content.replace('\n', '<br>')
-                        field.evaluate(f'element.innerHTML = `{formatted.replace("`", "\\`")}`')
+                        # Экранируем специальные символы
+                        formatted = paid_content.replace('\\', '\\\\').replace('`', '\\`').replace('$', '\\$')
+                        formatted = formatted.replace('\n', '<br>')
+                        field.evaluate(f'element.innerHTML = `{formatted}`')
                     else:
                         field.fill(paid_content)
                     
                     self.logger.info("Платный контент добавлен")
-                    self.page.wait_for_timeout(300)
-                    
-                    # Настройка уровня подписки для платного контента
-                    if tier:
-                        self._set_tier_for_paid_content(tier)
-                    
-                    # Настройка цены
-                    if price:
-                        self._set_price(price)
-                    
-                    return True
+                    self.page.wait_for_timeout(500)
+                    content_filled = True
+                    break
             except:
                 continue
         
-        return False
+        if not content_filled:
+            self.logger.warning("Не удалось найти поле для платного контента")
+            return False
+        
+        # Шаг 3: Настройка уровня подписки для платного контента
+        if tier:
+            if not self._set_tier_for_paid_content(tier):
+                self.logger.warning(f"Не удалось установить уровень подписки: {tier}")
+        
+        # Шаг 4: Настройка цены
+        if price and price > 0:
+            if not self._set_price(price):
+                self.logger.warning(f"Не удалось установить цену: {price}")
+        
+        return True
     
     def _set_tier_for_paid_content(self, tier: str):
         """Установка уровня подписки для платного контента"""
@@ -363,7 +406,7 @@ class BoostyPublisher:
     
     def _set_schedule(self, schedule_date: datetime) -> bool:
         """
-        Установка времени публикации в интерфейсе Boosty
+        Установка времени публикации в интерфейсе Boosty (Native Scheduling)
         
         Args:
             schedule_date: Дата и время публикации
@@ -371,49 +414,131 @@ class BoostyPublisher:
         Returns:
             True если время установлено успешно
         """
-        # Поиск элементов для настройки времени публикации
-        schedule_selectors = [
-            'input[type="datetime-local"]',
-            'input[name*="schedule" i]',
-            'input[name*="publish_date" i]',
-            'input[data-testid*="schedule" i]',
-            'button:has-text("Запланировать")',
-            'button:has-text("Schedule")',
-            'xpath=//button[contains(., "планир")]',
+        self.logger.info(f"Настройка планирования публикации на {schedule_date}")
+        
+        # Шаг 1: Поиск настроек поста (иконка шестеренки или "Настройки доступа")
+        settings_selectors = [
+            'button[aria-label*="настройк" i]',
+            'button[aria-label*="settings" i]',
+            'button[title*="настройк" i]',
+            'button[title*="settings" i]',
+            '[class*="settings"]',
+            '[class*="settings-button"]',
+            'button:has-text("Настройки")',
+            'button:has-text("Settings")',
+            'svg[class*="settings"]',
+            '[data-testid*="settings"]',
         ]
         
-        # Пробуем найти поле даты/времени
-        for selector in schedule_selectors[:4]:  # Первые 4 - это input поля
+        settings_opened = False
+        for selector in settings_selectors:
+            try:
+                settings_button = self.page.wait_for_selector(selector, timeout=3000, state="visible")
+                if settings_button and settings_button.is_visible():
+                    settings_button.click()
+                    self.page.wait_for_timeout(500)
+                    settings_opened = True
+                    self.logger.info("Открыто меню настроек поста")
+                    break
+            except:
+                continue
+        
+        # Шаг 2: Поиск опции "Запланировать" / "Время публикации"
+        schedule_option_selectors = [
+            'button:has-text("Запланировать")',
+            'button:has-text("Schedule")',
+            'button:has-text("Время публикации")',
+            'button:has-text("Publish time")',
+            'label:has-text("Запланировать")',
+            'label:has-text("Schedule")',
+            '[data-action="schedule"]',
+            'input[type="checkbox"][name*="schedule" i]',
+            'input[type="radio"][value*="schedule" i]',
+        ]
+        
+        for selector in schedule_option_selectors:
+            try:
+                schedule_option = self.page.wait_for_selector(selector, timeout=3000, state="visible")
+                if schedule_option:
+                    if schedule_option.tag_name().lower() == 'input':
+                        # Для checkbox/radio - проверяем и включаем
+                        if not schedule_option.is_checked():
+                            schedule_option.click()
+                    else:
+                        schedule_option.click()
+                    self.page.wait_for_timeout(500)
+                    self.logger.info("Опция планирования активирована")
+                    break
+            except:
+                continue
+        
+        # Шаг 3: Поиск и заполнение поля даты/времени
+        dt_string = schedule_date.strftime("%Y-%m-%dT%H:%M")
+        
+        # Различные форматы для календаря
+        date_time_selectors = [
+            ('input[type="datetime-local"]', dt_string),  # Стандартный формат
+            ('input[type="date"]', schedule_date.strftime("%Y-%m-%d")),
+            ('input[name*="date" i]', dt_string),
+            ('input[name*="schedule" i]', dt_string),
+            ('input[name*="publish_date" i]', dt_string),
+            ('input[data-testid*="schedule" i]', dt_string),
+            ('input[data-testid*="date" i]', dt_string),
+        ]
+        
+        for selector, value in date_time_selectors:
             try:
                 field = self.page.wait_for_selector(selector, timeout=3000, state="visible")
                 if field:
-                    # Форматируем дату для datetime-local input (YYYY-MM-DDTHH:mm)
-                    dt_string = schedule_date.strftime("%Y-%m-%dT%H:%M")
-                    field.fill(dt_string)
-                    self.logger.info(f"Время публикации установлено: {dt_string}")
+                    field.fill(value)
+                    self.logger.info(f"Дата/время установлены: {value}")
                     self.page.wait_for_timeout(500)
+                    
+                    # Если есть отдельное поле времени, заполняем его
+                    time_field = self.page.query_selector('input[type="time"], input[name*="time" i]')
+                    if time_field:
+                        time_value = schedule_date.strftime("%H:%M")
+                        time_field.fill(time_value)
+                        self.logger.info(f"Время установлено: {time_value}")
+                    
                     return True
             except:
                 continue
         
-        # Если не нашли поле, пробуем найти кнопку "Запланировать"
-        for selector in schedule_selectors[4:]:
-            try:
-                button = self.page.wait_for_selector(selector, timeout=3000, state="visible")
-                if button:
-                    button.click()
-                    self.page.wait_for_timeout(500)
-                    # После клика должно появиться поле
-                    dt_field = self.page.wait_for_selector('input[type="datetime-local"], input[name*="schedule" i]', timeout=5000)
-                    if dt_field:
-                        dt_string = schedule_date.strftime("%Y-%m-%dT%H:%M")
-                        dt_field.fill(dt_string)
-                        self.logger.info(f"Время публикации установлено через кнопку: {dt_string}")
-                        return True
-            except:
-                continue
+        # Шаг 4: Альтернативный метод - календарь с кликами
+        try:
+            # Поиск календаря
+            calendar_selectors = [
+                '[class*="calendar"]',
+                '[class*="datepicker"]',
+                '[data-testid*="calendar"]',
+            ]
+            
+            for selector in calendar_selectors:
+                try:
+                    calendar = self.page.query_selector(selector)
+                    if calendar:
+                        # Клик по дню месяца
+                        day = schedule_date.day
+                        day_button = self.page.query_selector(f'button:has-text("{day}"), [aria-label*="{day}"]')
+                        if day_button:
+                            day_button.click()
+                            self.page.wait_for_timeout(300)
+                            
+                            # Установка времени (если есть)
+                            time_input = self.page.query_selector('input[type="time"], input[placeholder*="время" i]')
+                            if time_input:
+                                time_value = schedule_date.strftime("%H:%M")
+                                time_input.fill(time_value)
+                            
+                            self.logger.info(f"Дата установлена через календарь: {schedule_date}")
+                            return True
+                except:
+                    continue
+        except Exception as e:
+            self.logger.debug(f"Ошибка работы с календарем: {e}")
         
-        self.logger.warning("Не удалось найти элементы для установки времени публикации")
+        self.logger.warning("Не удалось установить время публикации - планирование может быть недоступно")
         return False
     
     def _publish_now(self) -> Optional[str]:

@@ -13,6 +13,7 @@ from core.auth_manager import AuthManager
 from core.content_parser import ContentParser
 from core.boosty_scheduler import BoostyScheduler
 from core.boosty_publisher import BoostyPublisher
+from core.boosty_navigator import BoostyNavigator
 
 
 class BotController:
@@ -68,12 +69,15 @@ class BotController:
             else:
                 self.page = self.context.new_page()
             
-            # Создаем публикатор
-            self.publisher = BoostyPublisher(self.page, self.logger)
-            
             # Проверка авторизации
             self.page.goto("https://boosty.to", wait_until="domcontentloaded", timeout=30000)
             self.page.wait_for_load_state("networkidle", timeout=30000)
+            
+            # Используем навигатор для проверки
+            navigator = BoostyNavigator(self.page, self.logger)
+            if navigator._check_for_errors():
+                self.logger.error("Обнаружена ошибка на странице Boosty")
+                return False
             
             try:
                 profile_element = self.page.wait_for_selector(
@@ -84,6 +88,14 @@ class BotController:
                 if profile_element:
                     self.is_authorized = True
                     self.logger.info("✅ Авторизация подтверждена")
+                    
+                    # Определяем username
+                    username = navigator.get_username()
+                    if username:
+                        self.logger.info(f"Username определен: {username}")
+                    
+                    # Создаем публикатор (после определения username)
+                    self.publisher = BoostyPublisher(self.page, self.logger)
                     return True
             except:
                 pass
