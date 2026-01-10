@@ -46,24 +46,7 @@ except:
     pass
 
 # КРИТИЧНО: Собираем все данные, бинарники и модули customtkinter
-# collect_all может вернуть None, поэтому проверяем
-try:
-    import customtkinter
-    ctk_path = os.path.dirname(customtkinter.__file__)
-    # Добавляем все файлы customtkinter в datas
-    if os.path.exists(ctk_path):
-        # Добавляем папку assets если она есть
-        assets_path = os.path.join(ctk_path, 'assets')
-        if os.path.exists(assets_path):
-            datas.append((assets_path, 'customtkinter/assets'))
-        # Добавляем папку fonts если она есть
-        fonts_path = os.path.join(ctk_path, 'fonts')
-        if os.path.exists(fonts_path):
-            datas.append((fonts_path, 'customtkinter/fonts'))
-except:
-    pass
-
-# Пытаемся использовать collect_all для customtkinter
+# Сначала пытаемся использовать collect_all
 try:
     tmp_ret = collect_all('customtkinter')
     if tmp_ret and len(tmp_ret) >= 3:
@@ -73,8 +56,25 @@ try:
             binaries.extend(tmp_ret[1])
         if tmp_ret[2]:  # hiddenimports
             hiddenimports.extend(tmp_ret[2])
-except:
-    pass
+except Exception as e:
+    print(f"Warning: collect_all('customtkinter') failed: {e}")
+
+# Дополнительно добавляем ресурсы customtkinter вручную
+# ВАЖНО: Не добавляем theme файлы вручную - collect_all делает это автоматически
+# Ручное добавление приводит к дублированию путей и ошибкам извлечения
+try:
+    import customtkinter
+    ctk_path = os.path.dirname(customtkinter.__file__)
+    print(f"Found customtkinter at: {ctk_path}")
+    
+    # НЕ добавляем theme файлы вручную - они уже включены через collect_all
+    # Только добавляем дополнительные ресурсы, если они не включены
+    
+except ImportError as e:
+    print(f"ERROR: Cannot import customtkinter: {e}")
+    print("Make sure customtkinter is installed: pip install customtkinter")
+except Exception as e:
+    print(f"Warning: Failed to check customtkinter path: {e}")
 
 # PIL
 try:
@@ -122,16 +122,17 @@ exe = EXE(
     pyz,
     a.scripts,
     a.binaries,
+    a.zipfiles,
     a.datas,
     [],
     name='BoostyBookUploader',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
-    upx=True,
+    upx=False,  # Отключаем UPX для избежания проблем с распаковкой
     upx_exclude=[],
     runtime_tmpdir=None,
-    console=False,
+    console=False,  # windowed mode
     disable_windowed_traceback=False,
     argv_emulation=False,
     target_arch=None,

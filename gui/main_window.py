@@ -13,10 +13,12 @@ import sys
 from database.models import init_database, Book, Chapter, Profile
 from core.book_parser import BookParser
 from core.boosty_client import BoostyClient, BrowserNotInstalledError
+from core.bot_controller import BotController
 from gui.chapters_table import ChaptersTable
 from gui.book_info_panel import BookInfoPanel
 from gui.settings_window import SettingsWindow
 from gui.publish_dialog import PublishDialog
+from gui.scheduler_window import SchedulerWindow
 from utils.config import Config
 from utils.playwright_installer import install_playwright_browsers, check_playwright_browsers
 from datetime import datetime
@@ -26,7 +28,7 @@ import time
 class MainWindow:
     """Главное окно приложения"""
     
-    def __init__(self, root: ctk.CTk, logger: logging.Logger):
+    def __init__(self, root: ctk.CTk, logger: logging.Logger, force_login: bool = False):
         # Флаг для отслеживания показа диалога установки браузеров
         self._browser_install_dialog_shown = False
         """
@@ -35,6 +37,7 @@ class MainWindow:
         Args:
             root: Корневое окно CustomTkinter
             logger: Логгер
+            force_login: Принудительный вход в Boosty при запуске
         """
         self.root = root
         self.logger = logger
@@ -43,7 +46,9 @@ class MainWindow:
         self.books: List[Book] = []
         self.book_parser = BookParser(logger)
         self.boosty_client: Optional[BoostyClient] = None
+        self.bot_controller: Optional[BotController] = None  # Новый контроллер
         self.config = Config()
+        self.force_login = force_login  # Сохраняем флаг для использования
         
         # Инициализация базы данных
         init_database()
@@ -69,6 +74,10 @@ class MainWindow:
         
         # Загрузка списка книг после создания UI
         self._load_books_list()
+        
+        # Если указан force_login - запускаем авторизацию
+        if self.force_login:
+            self.root.after(1000, self._force_login_on_startup)
         
         self.logger.info("Главное окно инициализировано")
     
@@ -164,6 +173,18 @@ class MainWindow:
             hover_color="darkgreen"
         )
         self.publish_btn.pack(side="left", padx=5)
+        
+        # Кнопка планировщика (НОВАЯ)
+        self.scheduler_btn = ctk.CTkButton(
+            top_frame,
+            text="📅 Планировщик публикаций",
+            command=self._open_scheduler,
+            width=220,
+            height=40,
+            fg_color="purple",
+            hover_color="darkmagenta"
+        )
+        self.scheduler_btn.pack(side="left", padx=5)
         
         # Кнопка настроек
         self.settings_btn = ctk.CTkButton(
@@ -656,7 +677,7 @@ class MainWindow:
         
         threading.Thread(target=auth_thread, daemon=True).start()
     
-    def _open_playwright_for_cookies(self):
+    def _open_playwright_for_cookies(self, force_login: bool = False):
         """Открытие браузера Playwright для авторизации и сохранения cookies"""
         # Защита от повторных вызовов
         if self.open_browser_btn.cget("state") == "disabled":
@@ -1579,6 +1600,137 @@ class MainWindow:
         """Открытие окна настроек"""
         settings_window = SettingsWindow(self.root, self.logger, self.config)
         settings_window.focus()
+    
+    def _open_scheduler(self):
+        """Открытие окна планировщика публикаций"""
+        try:
+            # Инициализируем BotController если еще не инициализирован
+            if not self.bot_controller:
+                self.bot_controller = BotController(self.logger)
+            
+            # Открываем окно планировщика
+            scheduler_window = SchedulerWindow(
+                self.root,
+                self.logger,
+                on_schedule=self._on_schedule
+            )
+            scheduler_window.focus()
+            
+            # Загружаем уровни подписки (если авторизованы)
+            if self.bot_controller.is_authorized:
+                threading.Thread(
+                    target=self._load_subscription_tiers,
+                    args=(scheduler_window,),
+                    daemon=True
+                ).start()
+            else:
+                messagebox.showinfo(
+                    "Информация",
+                    "Для получения уровней подписки необходимо сначала авторизоваться.\n"
+                    "Нажмите 'Открыть браузер' для входа в Boosty."
+                )
+        except Exception as e:
+            self.logger.error(f"Ошибка открытия планировщика: {e}", exc_info=True)
+            messagebox.showerror("Ошибка", f"Не удалось открыть планировщик:\n{str(e)}")
+    
+    def _load_subscription_tiers(self, scheduler_window):
+        """Загрузка уровней подписки из аккаунта Boosty"""
+        try:
+            if not self.bot_controller or not self.bot_controller.is_authorized:
+                return
+            
+            tiers = self.bot_controller.get_subscription_tiers()
+            self.root.after(0, lambda: scheduler_window.set_subscription_tiers(tiers))
+        except Exception as e:
+            self.logger.error(f"Ошибка загрузки уровней подписки: {e}", exc_info=True)
+    
+    def _on_schedule(self, folder_path, start_date, interval_hours, tier, price, tags, preserve_formatting):
+        """
+        Callback для запуска планирования публикаций
+        
+        Args:
+            folder_path: Путь к папке с главами
+            start_date: Стартовая дата/время
+            interval_hours: Интервал в часах
+            tier: ID уровня подписки
+            price: Цена отдельной покупки
+            tags: Список тегов
+            preserve_formatting: Сохранять форматирование
+        """
+        def run_scheduling():
+            try:
+                self.root.after(0, lambda: self._update_status("Инициализация браузера..."))
+                
+                # Инициализируем BotController если нужно
+                if not self.bot_controller:
+                    self.bot_controller = BotController(self.logger)
+                
+                # Проверяем авторизацию
+                if not self.bot_controller.is_authorized:
+                    self.root.after(0, lambda: self._update_status("Авторизация..."))
+                    authorized = self.bot_controller.initialize_browser(force_login=False)
+                    
+                    if not authorized:
+                        self.root.after(0, lambda: messagebox.showerror(
+                            "Ошибка авторизации",
+                            "Не удалось авторизоваться. Попробуйте:\n"
+                            "1. Нажать 'Открыть браузер' и войти вручную\n"
+                            "2. Или запустить программу с флагом --login"
+                        ))
+                        return
+                
+                self.root.after(0, lambda: self._update_status("Запуск планирования публикаций..."))
+                
+                # Запускаем планирование
+                results = self.bot_controller.schedule_publications(
+                    folder_path=folder_path,
+                    start_date=start_date,
+                    interval_hours=interval_hours,
+                    tier=tier,
+                    price=price,
+                    tags=tags,
+                    preserve_formatting=preserve_formatting
+                )
+                
+                # Показываем результаты
+                success_msg = (
+                    f"Планирование завершено!\n\n"
+                    f"Всего глав: {results['total']}\n"
+                    f"Запланировано: {results['scheduled']}\n"
+                    f"Ошибок: {results['failed']}"
+                )
+                
+                if results['errors']:
+                    error_details = "\n".join(results['errors'][:5])  # Первые 5 ошибок
+                    if len(results['errors']) > 5:
+                        error_details += f"\n... и еще {len(results['errors']) - 5} ошибок"
+                    success_msg += f"\n\nОшибки:\n{error_details}"
+                
+                self.root.after(0, lambda: messagebox.showinfo("Результат планирования", success_msg))
+                self.root.after(0, lambda: self._update_status("Планирование завершено"))
+                
+                # Закрываем браузер
+                self.bot_controller.close()
+                
+            except Exception as e:
+                self.logger.error(f"Ошибка планирования: {e}", exc_info=True)
+                self.root.after(0, lambda: messagebox.showerror(
+                    "Ошибка",
+                    f"Ошибка при планировании публикаций:\n{str(e)}"
+                ))
+                self.root.after(0, lambda: self._update_status("Ошибка планирования"))
+        
+        # Запускаем в отдельном потоке
+        threading.Thread(target=run_scheduling, daemon=True).start()
+    
+    def _force_login_on_startup(self):
+        """Принудительный вход при запуске с флагом --login"""
+        if messagebox.askyesno(
+            "Авторизация",
+            "Запущен режим принудительного входа (--login).\n\n"
+            "Открыть браузер для авторизации в Boosty?"
+        ):
+            self._open_playwright_for_cookies(force_login=True)
     
     def _load_books_list(self):
         """Загрузка списка книг из базы данных"""

@@ -1,10 +1,11 @@
 """
-Boosty Book Uploader - Главный файл приложения
-Автоматизация публикации глав книг на платформе Boosty.to
+Boosty Bot-Publisher - Главный файл приложения
+Специализированный бот-издатель для переводчиков книг/ранобэ на Boosty.to
 """
 import customtkinter as ctk
 import sys
 import os
+import argparse
 from pathlib import Path
 
 # Определение базовой директории (для работы как exe и как скрипт)
@@ -32,11 +33,31 @@ from utils.playwright_installer import check_playwright_browsers
 ctk.set_appearance_mode("dark")
 ctk.set_default_color_theme("blue")
 
+
+def parse_arguments():
+    """Парсинг аргументов командной строки"""
+    parser = argparse.ArgumentParser(
+        description="Boosty Bot-Publisher - Планировщик публикаций для переводчиков"
+    )
+    parser.add_argument(
+        '--login',
+        action='store_true',
+        help='Принудительный вход в Boosty (открыть браузер для ручной авторизации)'
+    )
+    return parser.parse_args()
+
+
 def main():
     """Точка входа в приложение"""
+    # Парсинг аргументов
+    args = parse_arguments()
+    
     # Настройка логирования
     logger = setup_logger()
-    logger.info("Запуск приложения Boosty Book Uploader")
+    logger.info("Запуск приложения Boosty Bot-Publisher")
+    
+    if args.login:
+        logger.info("Режим принудительного входа (--login)")
     
     # Проверка наличия браузеров Playwright (только предупреждение, не блокируем запуск)
     browsers_installed = check_playwright_browsers()
@@ -47,12 +68,12 @@ def main():
     
     # Создание главного окна
     root = ctk.CTk()
-    root.title("Boosty Book Uploader")
+    root.title("Boosty Bot-Publisher")
     root.geometry("1200x800")
     root.minsize(800, 600)
     
     # Инициализация главного окна
-    app = MainWindow(root, logger)
+    app = MainWindow(root, logger, force_login=args.login)
     
     try:
         root.mainloop()
@@ -61,6 +82,7 @@ def main():
     except Exception as e:
         logger.error(f"Критическая ошибка: {e}", exc_info=True)
         sys.exit(1)
+
 
 if __name__ == "__main__":
     main()
