@@ -221,14 +221,15 @@ class BoostyClient:
                 self.logger.info(f"Загружено {len(cookies)} cookies")
                 
                 # Проверка авторизации - переход на главную страницу
-                self.page.goto(f"{self.base_url}", wait_until="networkidle")
-                time.sleep(2)
+                self.page.goto(f"{self.base_url}", wait_until="domcontentloaded", timeout=30000)
+                self.page.wait_for_load_state("networkidle", timeout=30000)
                 
                 # Проверка наличия кнопки входа или профиля
                 try:
                     # Если есть кнопка профиля или нет кнопки входа - значит авторизованы
-                    profile_button = self.page.query_selector('a[href*="/profile"]')
-                    login_button = self.page.query_selector('a[href*="/login"]')
+                    # Используем wait_for_selector с таймаутом вместо query_selector
+                    profile_button = self.page.wait_for_selector('a[href*="/profile"], a[href*="/settings"]', timeout=5000, state="attached")
+                    login_button = self.page.wait_for_selector('a[href*="/login"]', timeout=3000, state="attached")
                     
                     if profile_button or not login_button:
                         self.logger.info("Авторизация успешна")
@@ -380,8 +381,8 @@ class BoostyClient:
                 username = self.get_current_username()
                 if not username:
                     # Переход на главную страницу для определения username
-                    self.page.goto(f"{self.base_url}", wait_until="networkidle")
-                    time.sleep(2)
+                    self.page.goto(f"{self.base_url}", wait_until="domcontentloaded", timeout=30000)
+                    self.page.wait_for_load_state("networkidle", timeout=30000)
                     username = self.get_current_username()
             
             if not username:
@@ -390,12 +391,12 @@ class BoostyClient:
             
             self.logger.info(f"Синхронизация постов для {username}")
             url = f"{self.base_url}/{username}"
-            self.page.goto(url, wait_until="networkidle")
-            time.sleep(2)
+            self.page.goto(url, wait_until="domcontentloaded", timeout=30000)
+            self.page.wait_for_load_state("networkidle", timeout=30000)
             
             posts = []
             
-            # Прокрутка страницы для загрузки всех постов
+            # Прокрутка страницы для загрузки всех постов (с правильными ожиданиями)
             last_height = self.page.evaluate("document.body.scrollHeight")
             scroll_attempts = 0
             max_scrolls = 5
@@ -403,7 +404,9 @@ class BoostyClient:
             while scroll_attempts < max_scrolls:
                 # Прокрутка вниз
                 self.page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
-                time.sleep(2)
+                # Ожидание загрузки контента после прокрутки
+                self.page.wait_for_load_state("networkidle", timeout=5000)
+                self.page.wait_for_timeout(500)  # Дополнительное ожидание для динамического контента
                 
                 # Проверка новой высоты
                 new_height = self.page.evaluate("document.body.scrollHeight")
@@ -500,29 +503,31 @@ class BoostyClient:
             
             # Переход на страницу входа
             login_url = f"{self.base_url}/login"
-            self.page.goto(login_url, wait_until="networkidle", timeout=30000)
-            time.sleep(2)
+            self.page.goto(login_url, wait_until="domcontentloaded", timeout=30000)
+            self.page.wait_for_load_state("networkidle", timeout=30000)
             
-            # Поиск и заполнение поля email
+            # Поиск и заполнение поля email (используем wait_for_selector для стабильности)
             email_selectors = [
                 'input[name="email"]',
                 'input[type="email"]',
-                'input[placeholder*="email"]',
-                'input[placeholder*="Email"]',
-                'input[placeholder*="логин"]',
-                'input[placeholder*="Логин"]',
-                'input[id*="email"]',
-                'input[id*="login"]',
+                'input[placeholder*="email" i]',
+                'input[placeholder*="Email" i]',
+                'input[placeholder*="логин" i]',
+                'input[placeholder*="Логин" i]',
+                'input[id*="email" i]',
+                'input[id*="login" i]',
             ]
             
             email_filled = False
             for selector in email_selectors:
                 try:
-                    email_field = self.page.query_selector(selector)
+                    email_field = self.page.wait_for_selector(selector, timeout=5000, state="visible")
                     if email_field:
                         email_field.fill(email)
                         email_filled = True
                         self.logger.info("Email заполнен")
+                        # Небольшая задержка для обработки ввода
+                        self.page.wait_for_timeout(300)
                         break
                 except:
                     continue
@@ -531,25 +536,24 @@ class BoostyClient:
                 self.logger.warning("Не удалось найти поле для email")
                 return False
             
-            time.sleep(1)
-            
             # Поиск и заполнение поля пароля
             password_selectors = [
                 'input[name="password"]',
                 'input[type="password"]',
-                'input[placeholder*="пароль"]',
-                'input[placeholder*="Пароль"]',
-                'input[id*="password"]',
+                'input[placeholder*="пароль" i]',
+                'input[placeholder*="Пароль" i]',
+                'input[id*="password" i]',
             ]
             
             password_filled = False
             for selector in password_selectors:
                 try:
-                    password_field = self.page.query_selector(selector)
+                    password_field = self.page.wait_for_selector(selector, timeout=5000, state="visible")
                     if password_field:
                         password_field.fill(password)
                         password_filled = True
                         self.logger.info("Пароль заполнен")
+                        self.page.wait_for_timeout(300)
                         break
                 except:
                     continue
@@ -558,28 +562,27 @@ class BoostyClient:
                 self.logger.warning("Не удалось найти поле для пароля")
                 return False
             
-            time.sleep(1)
-            
-            # Поиск и нажатие кнопки входа
+            # Поиск и нажатие кнопки входа (используем XPath для стабильности)
             login_button_selectors = [
                 'button[type="submit"]',
-                'button:has-text("Войти")',
-                'button:has-text("Login")',
-                'button:has-text("Вход")',
+                'xpath=//button[contains(., "Войти")]',
+                'xpath=//button[contains(., "Login")]',
+                'xpath=//button[contains(., "Вход")]',
                 'input[type="submit"]',
-                '[class*="login-button"]',
-                '[class*="submit"]',
+                'button[data-testid*="login"]',
+                'button[data-testid*="submit"]',
             ]
             
             login_clicked = False
             for selector in login_button_selectors:
                 try:
-                    login_button = self.page.query_selector(selector)
-                    if login_button:
+                    login_button = self.page.wait_for_selector(selector, timeout=5000, state="visible")
+                    if login_button and login_button.is_visible():
                         login_button.click()
                         login_clicked = True
                         self.logger.info("Кнопка входа нажата")
-                        time.sleep(3)  # Ожидание входа
+                        # Ожидание перехода после входа
+                        self.page.wait_for_load_state("networkidle", timeout=30000)
                         break
                 except:
                     continue
@@ -588,8 +591,16 @@ class BoostyClient:
                 self.logger.warning("Не удалось найти кнопку входа")
                 return False
             
-            # Проверка успешности входа
-            time.sleep(2)
+            # Проверка успешности входа - ожидаем изменение URL или появление элементов профиля
+            try:
+                # Ждем либо изменения URL, либо появления элементов профиля
+                self.page.wait_for_function(
+                    "() => !window.location.href.includes('/login') || document.querySelector('a[href*=\"/profile\"], a[href*=\"/settings\"]')",
+                    timeout=10000
+                )
+            except:
+                pass  # Игнорируем таймаут, проверим вручную
+            
             current_url = self.page.url
             
             # Если URL изменился и не содержит /login - возможно вход успешен
@@ -599,7 +610,7 @@ class BoostyClient:
             
             # Дополнительная проверка - наличие элементов профиля
             try:
-                profile_element = self.page.query_selector('a[href*="/profile"], a[href*="/settings"]')
+                profile_element = self.page.wait_for_selector('a[href*="/profile"], a[href*="/settings"]', timeout=3000, state="attached")
                 if profile_element:
                     self.logger.info("Автоматический вход выполнен успешно (найден элемент профиля)")
                     return True
@@ -634,26 +645,27 @@ class BoostyClient:
             
             # Переход на страницу создания поста
             create_url = f"{self.base_url}/post/create"
-            self.page.goto(create_url, wait_until="networkidle")
-            time.sleep(2)
+            self.page.goto(create_url, wait_until="domcontentloaded", timeout=30000)
+            self.page.wait_for_load_state("networkidle", timeout=30000)
             
-            # Поиск и заполнение поля заголовка
+            # Поиск и заполнение поля заголовка (используем wait_for_selector)
             title_selectors = [
                 'input[name="title"]',
-                'input[placeholder*="заголовок"]',
-                'input[placeholder*="Заголовок"]',
+                'input[placeholder*="заголовок" i]',
+                'input[placeholder*="Заголовок" i]',
                 'textarea[name="title"]',
-                '[contenteditable="true"][data-placeholder*="заголовок"]',
+                '[contenteditable="true"][data-placeholder*="заголовок" i]',
             ]
             
             title_filled = False
             for selector in title_selectors:
                 try:
-                    title_field = self.page.query_selector(selector)
+                    title_field = self.page.wait_for_selector(selector, timeout=5000, state="visible")
                     if title_field:
                         title_field.fill(title)
                         title_filled = True
                         self.logger.info("Заголовок заполнен")
+                        self.page.wait_for_timeout(300)
                         break
                 except:
                     continue
@@ -661,45 +673,47 @@ class BoostyClient:
             if not title_filled:
                 # Попытка найти через поиск по тексту
                 try:
-                    title_field = self.page.query_selector('input, textarea')
+                    title_field = self.page.wait_for_selector('input[type="text"], textarea', timeout=3000, state="visible")
                     if title_field:
                         title_field.fill(title)
                         title_filled = True
                 except:
                     pass
             
-            time.sleep(1)
+            # Небольшая задержка для обработки ввода
+            if title_filled:
+                self.page.wait_for_timeout(300)
             
-            # Поиск и заполнение поля содержимого
+            # Поиск и заполнение поля содержимого (используем wait_for_selector)
             content_selectors = [
                 'textarea[name="content"]',
                 'textarea[name="text"]',
                 'div[contenteditable="true"]',
-                '[contenteditable="true"][data-placeholder*="текст"]',
-                'textarea[placeholder*="текст"]',
+                '[contenteditable="true"][data-placeholder*="текст" i]',
+                'textarea[placeholder*="текст" i]',
             ]
             
             content_filled = False
             for selector in content_selectors:
                 try:
-                    content_field = self.page.query_selector(selector)
+                    content_field = self.page.wait_for_selector(selector, timeout=5000, state="visible")
                     if content_field:
-                        if content_field.tag_name == 'textarea' or content_field.tag_name == 'input':
+                        if content_field.tag_name().lower() in ['textarea', 'input']:
                             content_field.fill(content)
                         else:
                             # Для contenteditable div
                             content_field.click()
+                            self.page.wait_for_timeout(200)
                             # Экранирование для JavaScript
                             escaped_content = content.replace('\\', '\\\\').replace('`', '\\`').replace('$', '\\$')
                             content_field.evaluate(f'element.innerText = `{escaped_content}`')
                         content_filled = True
                         self.logger.info("Содержимое заполнено")
+                        self.page.wait_for_timeout(300)
                         break
                 except Exception as e:
                     self.logger.debug(f"Ошибка при заполнении содержимого: {e}")
                     continue
-            
-            time.sleep(1)
             
             # Загрузка изображения обложки (если указано)
             if cover_image_path and Path(cover_image_path).exists():
@@ -721,26 +735,28 @@ class BoostyClient:
                         try:
                             if selector.startswith('input[type="file"]'):
                                 # Для input[type="file"]
-                                file_input = self.page.query_selector(selector)
+                                file_input = self.page.wait_for_selector(selector, timeout=5000, state="attached")
                                 if file_input:
                                     file_input.set_input_files(cover_image_path)
                                     image_uploaded = True
                                     self.logger.info("Изображение загружено через input[type='file']")
-                                    time.sleep(2)  # Ожидание загрузки
+                                    # Ожидание загрузки изображения
+                                    self.page.wait_for_load_state("networkidle", timeout=10000)
                                     break
                             else:
                                 # Для кнопок
-                                image_button = self.page.query_selector(selector)
+                                image_button = self.page.wait_for_selector(selector, timeout=5000, state="visible")
                                 if image_button:
                                     image_button.click()
-                                    time.sleep(1)
+                                    self.page.wait_for_timeout(500)
                                     # После клика может появиться input[type="file"]
-                                    file_input = self.page.query_selector('input[type="file"]')
+                                    file_input = self.page.wait_for_selector('input[type="file"]', timeout=5000, state="attached")
                                     if file_input:
                                         file_input.set_input_files(cover_image_path)
                                         image_uploaded = True
                                         self.logger.info("Изображение загружено через кнопку")
-                                        time.sleep(2)  # Ожидание загрузки
+                                        # Ожидание загрузки изображения
+                                        self.page.wait_for_load_state("networkidle", timeout=10000)
                                         break
                         except Exception as e:
                             self.logger.debug(f"Ошибка при загрузке изображения через {selector}: {e}")
@@ -752,7 +768,9 @@ class BoostyClient:
                     self.logger.warning(f"Ошибка при загрузке изображения: {e}")
                     # Продолжаем публикацию даже если изображение не загрузилось
             
-            time.sleep(1)
+            # Небольшая задержка перед настройкой параметров
+            if content_filled:
+                self.page.wait_for_timeout(300)
             
             # Настройка tier (уровня подписки)
             if tier:
@@ -795,63 +813,68 @@ class BoostyClient:
                         for tag in tags:
                             tag_input.fill(tag)
                             tag_input.press('Enter')
-                            time.sleep(0.5)
+                            self.page.wait_for_timeout(300)  # Ожидание добавления тега
                         self.logger.info(f"Теги добавлены: {', '.join(tags)}")
                 except Exception as e:
                     self.logger.warning(f"Не удалось добавить теги: {e}")
             
-            time.sleep(2)
+            # Ожидание готовности формы
+            self.page.wait_for_timeout(500)
             
-            # Поиск и нажатие кнопки публикации
+            # Поиск и нажатие кнопки публикации (используем стабильные селекторы и XPath)
             publish_selectors = [
                 'button[type="submit"]',
-                'button:has-text("Опубликовать")',
-                'button:has-text("Publish")',
-                'button:has-text("Создать")',
-                'button:has-text("Создать пост")',
-                'button:has-text("Опубликовать пост")',
-                '[class*="publish"]',
-                '[class*="submit"]',
-                '[data-testid*="publish"]',
-                '[data-testid*="submit"]',
-                'button[aria-label*="опубликовать"]',
-                'button[aria-label*="publish"]',
-                'input[type="submit"][value*="Опубликовать"]',
-                'input[type="submit"][value*="Publish"]',
+                'xpath=//button[contains(., "Опубликовать")]',
+                'xpath=//button[contains(., "Publish")]',
+                'xpath=//button[contains(., "Создать")]',
+                'button[data-testid*="publish"]',
+                'button[data-testid*="submit"]',
+                'button[aria-label*="опубликовать" i]',
+                'button[aria-label*="publish" i]',
+                'input[type="submit"][value*="Опубликовать" i]',
+                'input[type="submit"][value*="Publish" i]',
             ]
             
             published = False
             for selector in publish_selectors:
                 try:
-                    # Пробуем найти через query_selector
-                    publish_button = self.page.query_selector(selector)
-                    if publish_button:
-                        # Проверяем, что кнопка видима и кликабельна
-                        if publish_button.is_visible():
-                            publish_button.click()
-                            published = True
-                            self.logger.info(f"Кнопка публикации нажата (селектор: {selector})")
-                            time.sleep(3)  # Ожидание публикации
-                            break
+                    # Используем wait_for_selector для стабильности
+                    publish_button = self.page.wait_for_selector(selector, timeout=5000, state="visible")
+                    if publish_button and publish_button.is_visible():
+                        publish_button.click()
+                        published = True
+                        self.logger.info(f"Кнопка публикации нажата (селектор: {selector})")
+                        # Ожидание публикации - ждем изменения URL или появления сообщения об успехе
+                        try:
+                            self.page.wait_for_function(
+                                "() => window.location.href.includes('/post/') || document.querySelector('[class*=\"success\"], [class*=\"success\"]')",
+                                timeout=15000
+                            )
+                        except:
+                            # Если функция не сработала, ждем networkidle
+                            self.page.wait_for_load_state("networkidle", timeout=15000)
+                        break
                 except Exception as e:
                     self.logger.debug(f"Ошибка при поиске кнопки через {selector}: {e}")
                     continue
             
-            # Если не нашли через селекторы, пробуем найти по тексту
+            # Если не нашли через селекторы, пробуем найти по тексту через XPath
             if not published:
                 try:
-                    # Ищем все кнопки и проверяем их текст
-                    all_buttons = self.page.query_selector_all('button, input[type="submit"]')
-                    for button in all_buttons:
+                    xpath_selectors = [
+                        'xpath=//button[contains(translate(text(), "АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ", "абвгдеёжзийклмнопрстуфхцчшщъыьэюя"), "опубликовать")]',
+                        'xpath=//button[contains(translate(text(), "АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ", "абвгдеёжзийклмнопрстуфхцчшщъыьэюя"), "создать")]',
+                        'xpath=//input[@type="submit" and contains(translate(@value, "АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ", "абвгдеёжзийклмнопрстуфхцчшщъыьэюя"), "опубликовать")]',
+                    ]
+                    for selector in xpath_selectors:
                         try:
-                            button_text = button.inner_text().lower()
-                            if any(keyword in button_text for keyword in ['опубликовать', 'publish', 'создать', 'create']):
-                                if button.is_visible():
-                                    button.click()
-                                    published = True
-                                    self.logger.info("Кнопка публикации найдена по тексту и нажата")
-                                    time.sleep(3)
-                                    break
+                            button = self.page.wait_for_selector(selector, timeout=3000, state="visible")
+                            if button and button.is_visible():
+                                button.click()
+                                published = True
+                                self.logger.info("Кнопка публикации найдена по тексту и нажата")
+                                self.page.wait_for_load_state("networkidle", timeout=15000)
+                                break
                         except:
                             continue
                 except Exception as e:
